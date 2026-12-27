@@ -14,7 +14,7 @@
 
 const PLUGIN_ID = "dxkjailbreak";
 const SECTION_TITLE = "dxkjailbreak";
-const FALLBACK_VERSION = "1.6.14";
+const FALLBACK_VERSION = "1.6.15";
 
 async function callApi(api, method, args) {
   try {
@@ -704,6 +704,8 @@ Object.assign(EN_MAP, {
   "删除会话 ": "Delete session ",
   "尚未收到操作确认，请先刷新列表核对结果。": "No confirmation received. Refresh the list before trying again.",
   "会话列表已变化，请重新选择。": "The list changed. Select the conversation again.",
+  "子对话": "Child session",
+  "子智能体记录不能单独删除，请在主对话中操作。": "Manage this child session from its parent conversation.",
   "确认清理": "Remove backups",
   "清理回退备份": "Clean up undo backups",
   "请更新并重启宿主插件后再清理备份。": "Update and restart the plugin before cleaning up backups.",
@@ -735,10 +737,17 @@ function dxkScrollSelector(panel) {
 }
 
 const APPEARANCE_STYLES = `
+  /* rc.1 resets the host measurements at .composerSeat to isolate nested
+     conversations. Capture them one level earlier, per scrollport. */
+  body ${dxkScrollSelector("[data-conversation-content][data-content-phase]")} {
+    --dxk-input-viewport:var(--dsh-conversation-viewport-height,100dvh);
+    --dxk-input-end:var(--dsh-chat-end-inset,0px);
+    --dxk-hero-gap:max(0px,calc(var(--dsh-conversation-viewport-height,0px) - var(--dsh-composer-height,0px)));
+  }
   /* Stay in DSH's own scrollport. Its overlay and replacement composers own their layout. */
   body ${dxkScrollSelector("[data-conversation-content][data-content-phase]")} > [data-composer-seat]:has([data-composer-card]) {
     visibility:visible!important;
-    --dsh-composer-text-max-height:clamp(64px,calc(var(--dsh-conversation-viewport-height,100dvh) - 166px),336px);
+    --dsh-composer-text-max-height:clamp(64px,calc(var(--dxk-input-viewport) - 166px),336px);
   }
   body ${dxkScrollSelector("[data-conversation-content][data-content-phase]")}:not(:has([data-conversation-composer-overlay])) > [data-composer-seat]:has([data-composer-card]) {
     position:sticky;bottom:0;margin-block-start:auto;flex:none;min-width:0;
@@ -756,7 +765,6 @@ const APPEARANCE_STYLES = `
      The pinned input keeps 4px. Restore the other 28px in the centering
      calculation without moving the workspace row or the input. */
   body ${dxkScrollSelector("[data-conversation-content][data-content-phase=hero]")} > [data-composer-seat] [class*="_composerHero"] > :first-child:has([class*="_headline"]) {
-    --dxk-hero-gap:max(0px,calc(var(--dsh-conversation-viewport-height,0px) - var(--dsh-composer-height,0px)));
     position:relative;
     bottom:min(var(--dxk-hero-gap),calc((var(--dxk-hero-gap) + 28px) / 2));
   }
@@ -768,12 +776,17 @@ const APPEARANCE_STYLES = `
      editor relative to the chat panel, outside the scrollable message flow.
      DSH's own seat observer also measures attachments and the pending queue. */
   body ${dxkScrollSelector("[data-conversation-content][data-content-phase=active]")}:not(:has([data-conversation-composer-overlay])) > [data-composer-seat]:has([data-composer-card]):not(:has([data-chain-overlay-fallback][style*="none"])) {
-    position:absolute;inset:auto calc(var(--dsh-scrollbar-width,12px) + 2px) 0 0;
+    position:absolute;inset:auto calc(var(--dxk-input-end) + var(--dsh-scrollbar-width,12px) + 2px) 0 0;
     margin:0;z-index:7;min-width:0;
   }
   body ${dxkScrollSelector("[data-conversation-content][data-content-phase=active]")}:not(:has([data-conversation-composer-overlay])) > [data-composer-seat]:has([data-trigger-menu]) { z-index:9 }
   body ${dxkScrollSelector("[data-conversation-content][data-content-phase=active]")}:not(:has([data-conversation-composer-overlay])):has(> [data-composer-seat] [data-composer-card]):not(:has(> [data-composer-seat] [data-chain-overlay-fallback][style*="none"]))::after {
     content:"";display:block;flex:0 0 var(--dsh-composer-height,136px);pointer-events:none;overflow-anchor:none;
+  }
+  @media (prefers-reduced-motion:no-preference) {
+    body:not([data-dxk-eco]) ${dxkScrollSelector("[data-conversation-content][data-content-phase=active]")}[data-session-panel-moving]:not([data-dxk-dock-repair]):not(:has([data-conversation-composer-overlay])) > [data-composer-seat]:has([data-composer-card]) {
+      transition:right .16s cubic-bezier(.4,0,.2,1);
+    }
   }
   /* Recover a real but clipped editor. The spacer belongs to the absolute
      layout only. In sticky mode the seat itself reserves exactly that space. */
@@ -809,7 +822,7 @@ const APPEARANCE_STYLES = `
     }
     body [data-conversation-content] > [data-width-handle] {
       position-anchor:--dxk-input-card;top:anchor(top);bottom:anchor(bottom);
-      height:auto;position-visibility:anchors-visible;
+      height:auto;position-visibility:anchor-visible;
     }
     body [data-conversation-content] > [data-width-handle=left] { right:calc(anchor(left) + 2px) }
     body [data-conversation-content] > [data-width-handle=right] { left:calc(anchor(right) + 2px) }
@@ -824,7 +837,7 @@ const APPEARANCE_STYLES = `
   }
   body[data-dxk-material] [class*="_frame"]:is([data-animating],[data-dragging]) :is(
     [data-terminal],[data-disclosure-header],[data-process-activity],[data-step-process-body],
-    [class*="_tableScroll_"],[class*="_sidebarCol"],[class*="_rightbarCol"],[class*="_bottomRow"]) {
+    :is([class*="_tableScroll_"],[class$="_tableScroll"]),[class*="_sidebarCol"],[class*="_rightbarCol"],[class*="_bottomRow"]) {
     backdrop-filter:none!important;
   }
   body [class*="_frame"]:is([data-animating],[data-dragging]) [data-width-handle]:not([data-dragging]) {display:none}
@@ -913,10 +926,12 @@ const APPEARANCE_STYLES = `
   .dxk-input-recovery button:focus-visible {outline:2px solid var(--dxk-mark,Highlight);outline-offset:2px}
   .dxk-input-recovery button:disabled {cursor:progress;opacity:.7}
   body .dxk-rewind-trigger { white-space:nowrap;min-width:58px }
-  body [data-menu-material] [class*="_compactList_"] [data-dxk-menu] {
+  body [data-menu-material]:is([class*="_compactList_"],[class$="_compactList"],[class*="_compactList "]) [data-dxk-menu],
+  body [data-menu-material] :is([class*="_compactList_"],[class$="_compactList"],[class*="_compactList "]) [data-dxk-menu] {
     min-height:24px!important;gap:5px!important;padding:2px 6px!important;font-size:11px!important;line-height:17px!important;
   }
-  body [data-menu-material] [class*="_denseList_"] [data-dxk-menu] { min-height:30px!important;padding-block:4px!important }
+  body [data-menu-material]:is([class*="_denseList_"],[class$="_denseList"],[class*="_denseList "]) [data-dxk-menu],
+  body [data-menu-material] :is([class*="_denseList_"],[class$="_denseList"],[class*="_denseList "]) [data-dxk-menu] { min-height:30px!important;padding-block:4px!important }
   body [data-menu-material] [data-dxk-menu] svg { flex:none }
   body [data-menu-material] [data-dxk-menu] span { overflow:hidden;text-overflow:ellipsis;white-space:nowrap }
 
@@ -1010,7 +1025,7 @@ const APPEARANCE_STYLES = `
   body:is([data-dxk-material],[data-dxk-wallpaper]) [class*="_frame"]:has(> [class*="_centerCol"]),
   body:is([data-dxk-material],[data-dxk-wallpaper]) [class*="_sidebarCol"] > [class*="_root"],
   body:is([data-dxk-material],[data-dxk-wallpaper]) [class*="_centerCol"] [data-phase]:has(> [data-conversation-content]),
-  body:is([data-dxk-material],[data-dxk-wallpaper]) [class*="_centerCol"] [class*="_tabHost_"]:has([data-conversation-content]) {
+  body:is([data-dxk-material],[data-dxk-wallpaper]) [class*="_centerCol"] :is([class*="_tabHost_"],[class$="_tabHost"]):has([data-conversation-content]) {
     background:transparent;
   }
   body:is([data-dxk-material],[data-dxk-wallpaper]) [class*="_frame"] > [class*="_centerCol"] {
@@ -1375,8 +1390,8 @@ const APPEARANCE_STYLES = `
     --dsh-scrollbar-thumb-hover:light-dark(#21233166,#f8f9ff72);
   }
   /* The native menu has its own backdrop node. Do not tint it twice. */
-  body[data-dxk-material] [data-menu-material]:has(> [class*="_material_"]) { background:transparent }
-  body[data-dxk-material] [data-menu-material] > [class*="_material_"] {
+  body[data-dxk-material] [data-menu-material]:has(> :is([class*="_material_"],[class$="_material"])) { background:transparent }
+  body[data-dxk-material] [data-menu-material] > :is([class*="_material_"],[class$="_material"]) {
     background:var(--dxk-speckle),var(--dxk-glint),var(--dxk-raised);
     box-shadow:var(--dxk-rim);
   }
@@ -1423,7 +1438,7 @@ const APPEARANCE_STYLES = `
     background:var(--dxk-speckle),var(--dxk-gleam),var(--dxk-output);
     border-color:var(--dxk-hair);border-radius:16px;box-shadow:var(--dxk-shelf);
   }
-  body[data-dxk-material] :is([data-terminal],[data-search],[data-diff]) > [class*="_header_"] {
+  body[data-dxk-material] :is([data-terminal],[data-search],[data-diff]) > :is([class*="_header_"],[class$="_header"]) {
     background:var(--dxk-soft);
     box-shadow:inset 0 -1px var(--dxk-hair);
     border-radius:16px 16px 0 0;
@@ -1431,7 +1446,7 @@ const APPEARANCE_STYLES = `
   body[data-dxk-material] :is([data-terminal],[data-search],[data-diff],[data-tool]) [class*="_copyButton"] {
     background:var(--dxk-soft);border-radius:9px;
   }
-  body[data-dxk-material] [data-terminal] [class*="_output_"] {
+  body[data-dxk-material] [data-terminal] :is([class*="_output_"],[class$="_output"]) {
     background:transparent;scrollbar-width:thin;scrollbar-color:var(--dsh-scrollbar-thumb) transparent;
   }
   body[data-dxk-material] [data-terminal] {
@@ -1452,14 +1467,14 @@ const APPEARANCE_STYLES = `
     --dsl-code-block-background:transparent;
     --dsw-alias-markdown-code-block-banner:var(--dxk-soft);
   }
-  body[data-dxk-material] [class*="_block_"]:has(> [class*="_bannerWrap_"]),
+  body[data-dxk-material] [class*="_block_"]:has(> :is([class*="_bannerWrap_"],[class$="_bannerWrap"])),
   body[data-dxk-material] [class*="_block_"]:has(> [data-code-block-content]) {
     --dsl-code-block-border-radius:16px;--dsl-code-block-background:transparent;
     --dsl-code-block-banner-background-color:transparent;
     background:var(--dxk-speckle),var(--dxk-gleam),var(--dxk-output);
     box-shadow:var(--dxk-shelf);border-radius:16px;
   }
-  body[data-dxk-material] [class*="_bannerWrap_"]:has(> [data-code-block-banner]) {
+  body[data-dxk-material] :is([class*="_bannerWrap_"],[class$="_bannerWrap"]):has(> [data-code-block-banner]) {
     background:var(--dxk-cap),var(--dxk-soft);backdrop-filter:var(--dxk-haze);box-shadow:inset 0 -1px var(--dxk-hair);
   }
   body[data-dxk-material] :is([data-code-block-content],[data-terminal],[data-code-preview],
@@ -1475,7 +1490,7 @@ const APPEARANCE_STYLES = `
     background:var(--dxk-soft);box-shadow:var(--dxk-rim);border-radius:14px;
   }
   body[data-dxk-material] [data-document-preview] [class$="_header"] { background:var(--dxk-veil);border-color:var(--dxk-hair) }
-  body[data-dxk-material] :is([data-rightbar-col],[data-dockkit-pane]) [class*="_tabHost_"]:not([class*="_float_"]) { background:var(--dxk-soft) }
+  body[data-dxk-material] :is([data-rightbar-col],[data-dockkit-pane]) :is([class*="_tabHost_"],[class$="_tabHost"]):not(:is([class*="_float_"],[class$="_float"])) { background:var(--dxk-soft) }
   body[data-dxk-material] [data-dockkit-tab] { border-radius:10px }
   body[data-dxk-material] [data-dockkit-tab][aria-selected=true] { box-shadow:var(--dxk-rim);background:var(--dxk-key) }
   body[data-dxk-material] [data-approval-key] [class$="_card"] { background:var(--dxk-raised);border-radius:17px;box-shadow:var(--dxk-shelf) }
@@ -1549,7 +1564,7 @@ const APPEARANCE_STYLES = `
   body[data-dxk-material] [style*="--dsh-segment-count"] {
     background:var(--dxk-well);border-radius:14px;box-shadow:inset 0 1px 2px #0001;
   }
-  body[data-dxk-material] [style*="--dsh-segment-count"] > [class*="_indicator_"] {
+  body[data-dxk-material] [style*="--dsh-segment-count"] > :is([class*="_indicator_"],[class$="_indicator"]) {
     background:var(--dxk-shine),var(--dxk-key-down);border-radius:11px;box-shadow:var(--dxk-key-edge);
   }
   body[data-dxk-material] :is([class*="_sidebarCol"],[class*="_rightbarCol"]) :is([class*="_sessionRow"],[class*="_projectRow"],[class*="_searchResultRow"]) {
@@ -1693,7 +1708,7 @@ const APPEARANCE_STYLES = `
     text-wrap:pretty;overflow-wrap:anywhere;
   }
   body[data-dxk-material] [data-shortcut-modal="settings"] > nav [class$="_navList"] { scrollbar-color:var(--dsh-scrollbar-thumb) transparent }
-  body[data-dxk-material] [data-menu-material] > [class*="_material_"] { border-radius:inherit }
+  body[data-dxk-material] [data-menu-material] > :is([class*="_material_"],[class$="_material"]) { border-radius:inherit }
   @container dxk-studio (max-width:484px) {
     .dsh-mcs .dsh-mcs-card-head { display:grid;grid-template-columns:10px minmax(0,1fr) auto auto auto;gap:8px }
     .dsh-mcs-card-head .dsh-mcs-name { grid-area:1/2;max-width:100% }
@@ -1755,7 +1770,7 @@ const APPEARANCE_STYLES = `
       background-color:var(--dxk-press);transition-duration:70ms;
     }
     body[data-dxk-material] [class*="_switch_"] [class*="_thumb_"],
-    body[data-dxk-material] [style*="--dsh-segment-count"] > [class*="_indicator_"] {
+    body[data-dxk-material] [style*="--dsh-segment-count"] > :is([class*="_indicator_"],[class$="_indicator"]) {
       transition:transform .32s var(--dxk-spring),scale .23s var(--dxk-spring),background-color .16s ease;
     }
     body[data-dxk-material] .dsh-mcs-switch i::after {
@@ -2291,7 +2306,16 @@ const shellModules = {
   "@deepseek-ai/dsh-client-ui-sidebar-files/FileTree.module.css": "dxkTree",
   "@deepseek-ai/dsh-client-ui-session-panel/SessionPanel.module.css": "dxkPanel",
   "@deepseek-ai/dsh-client-ui-session-panel/ActivitySection.module.css": "dxkActivity",
-  "@deepseek-ai/dsh-client-ui-session-panel/SessionPanelToggle.module.css": "dxkToggle"
+  "@deepseek-ai/dsh-client-ui-session-panel/SessionPanelToggle.module.css": "dxkToggle",
+  // 0.4 ships these controls as client modules instead of fixed frontend hashes.
+  "@deepseek-ai/dsh-client-ui-primitives/Button.module.css": "dxkBtn",
+  "@deepseek-ai/dsh-client-ui-primitives/Switch.module.css": "dxkSwitch",
+  "@deepseek-ai/dsh-client-ui-primitives/MarkdownText.module.css": "dxkMd",
+  "@deepseek-ai/dsh-client-ui-primitives/CodeBlock.module.css": "dxkCode",
+  "@deepseek-ai/dsh-client-ui-commands/PopupSelectView.module.css": "dxkSelect",
+  "@deepseek-ai/dsh-client-ui-agent-preset/AgentPresetComposerSeat.module.css": "dxkPreset",
+  "@deepseek-ai/dsh-client-ui-agent-preset/ComposerPresetNotice.module.css": "dxkNotice",
+  "@deepseek-ai/dsh-client-ui-session-panel/PanelDetails.module.css": "dxkDetails"
 };
 const shellFinishCSS = `
 /* Keep stationary surfaces passive. Refraction is reserved for the moving lens and popovers. */
@@ -2337,15 +2361,15 @@ body[data-dxk-ink][data-dxk-material] { --dxk-label-on-glass:var(--dsw-alias-lab
 body[data-dxk-material] :is([data-menu-material],[role=dialog],._3Y3Nma_dialog,.dsh-mcs-pop) {
   --dsw-alias-menu-group-header-fill:var(--dxk-menu-solid);
 }
-body[data-dxk-material] [data-menu-material] > [class*="_material_"] {
+body[data-dxk-material] [data-menu-material] > :is([class*="_material_"],[class$="_material"]) {
   background:var(--dxk-speckle),var(--dxk-card-sheen),var(--dxk-raised);
   box-shadow:var(--dxk-key-drop);
 }
-body[data-dxk-material="glass"]:has(> [data-dxk-optics]) [data-menu-material] > [class*="_material_"],
+body[data-dxk-material="glass"]:has(> [data-dxk-optics]) [data-menu-material] > :is([class*="_material_"],[class$="_material"]),
 body[data-dxk-material="glass"]:has(> [data-dxk-optics]) :is(.dsh-mcs-pop,._2WTFBq_panel,.xpvNua_preview) {
   backdrop-filter:blur(17px) saturate(148%) url("#dxk-popover-lens");
 }
-body[data-dxk-material="glass"] [data-menu-material] > [class*="_material_"]::before,
+body[data-dxk-material="glass"] [data-menu-material] > :is([class*="_material_"],[class$="_material"])::before,
 body[data-dxk-material="glass"] :is(.dsh-mcs-pop,.xpvNua_preview)::after {
   content:"";position:absolute;inset:0;pointer-events:none;border-radius:inherit;
   background:var(--dxk-caustic);padding:1px;opacity:.68;
@@ -2460,7 +2484,7 @@ body[data-dxk-material] :is(.wq12jW_searchRow,.RotMhW_search,._3Y3Nma_searchFiel
   border-radius:12px;box-shadow:0 0 0 1px var(--dxk-mark),0 0 0 3px var(--dxk-focus-halo);
 }
 body[data-dxk-material] :is(.S0jZwq_ruleCard,.S0jZwq_ruleRows,.S0jZwq_retentionRule,.S0jZwq_notice,
-  .S0jZwq_recordsPanel,.S0jZwq_delivery,.QSKnSa_card,.P2izSq_card,
+  .S0jZwq_recordsPanel,.S0jZwq_delivery,.dxkNotice_notice,.QSKnSa_card,.P2izSq_card,
   .j_8BDW_card,.mAtvLq_card,.LqhxcW_card,.KuQXFq_card,.kuvljq_card,
   .GjTS2W_card:not(.GjTS2W_failed),.KrzJGG_card,.pmht6G_root,.aSus8q_root,
   .KZf9OG_viewerCode,.haSm5q_promptDiff,.haSm5q_programPanel,
@@ -2578,7 +2602,7 @@ body[data-dxk-material] :is(._3Y3Nma_keyBadge,._3Y3Nma_unbound) {
   border-radius:7px;font-variant-numeric:tabular-nums;box-shadow:inset 0 1px #ffffff26,0 1px 0 var(--dxk-hair);
 }
 body[data-dxk-material] :is(._9lTDKa_emptyAction,._3Y3Nma_button,.Fv-y6W_footerAction,
-  .S0jZwq_newButton,.xz4KEq_toBottom,.Mrat-G_arrow,.S0jZwq_pickerTrigger,
+  .S0jZwq_newButton,.S0jZwq_createGroup,.xz4KEq_toBottom,.Mrat-G_arrow,.S0jZwq_pickerTrigger,
   .zpy3TW_trigger,.KuQXFq_cardOpen,.LFNH1G_selectorButton,._3HsggG_selector,.mP3ANa_selector) {
   border-color:var(--dxk-cut-line);box-shadow:var(--dxk-key-drop);
 }
@@ -2858,7 +2882,7 @@ body[data-dxk-material] [data-shortcut-modal="settings"] {
 }
 
 /* The scrollport owns the frame, so the edge stays in place on wide tables. */
-body[data-dxk-material] :is([class*="_tableScroll_"],.dxkjailbreak-console [role=region]:not(.dxk-session-list,.dxk-session-list *,.dxk-card *)):has(> table) {
+body[data-dxk-material] :is(:is([class*="_tableScroll_"],.dxkMd_tableScroll),.dxkjailbreak-console [role=region]:not(.dxk-session-list,.dxk-session-list *,.dxk-card *)):has(> table) {
   box-sizing:border-box;border:1px solid var(--dxk-rule);border-radius:14px;
   background:var(--dxk-speckle),var(--dxk-card-sheen),var(--dxk-table-wash);
   box-shadow:var(--dxk-card-edge);scrollbar-width:thin;scrollbar-color:var(--dsh-scrollbar-thumb) transparent;
@@ -2876,11 +2900,11 @@ body[data-dxk-material] :is([class*="_tableScroll_"],.dxkjailbreak-console [role
     & > table > tbody > tr:hover { background-color:var(--dxk-hover) }
   }
 }
-body[data-dxk-material] [class*="_tableScroll_"] > table { min-width:100% }
+body[data-dxk-material] :is([class*="_tableScroll_"],.dxkMd_tableScroll) > table { min-width:100% }
 @media (prefers-reduced-transparency:no-preference) and (forced-colors:none) {
   /* Diffuse the wallpaper once at the scrollport, never on individual rows or cells. */
-  body[data-dxk-material] [class*="_tableScroll_"] { backdrop-filter:blur(7px) saturate(118%) }
-  body[data-dxk-material="frosted"] [class*="_tableScroll_"] { backdrop-filter:blur(13px) saturate(105%) }
+  body[data-dxk-material] :is([class*="_tableScroll_"],.dxkMd_tableScroll) { backdrop-filter:blur(7px) saturate(118%) }
+  body[data-dxk-material="frosted"] :is([class*="_tableScroll_"],.dxkMd_tableScroll) { backdrop-filter:blur(13px) saturate(105%) }
 }
 body[data-dxk-material] :is([data-markdown-variant],[data-document-markdown],[data-chat-flow]) blockquote {
   border-inline-start:3px solid color-mix(in srgb,currentColor 34%,transparent);
@@ -3013,10 +3037,10 @@ body[data-dxk-material] .oXE0lW_menu {
     & .oXE0lW_row[aria-current=true] {box-shadow:none;outline:1px solid Highlight;outline-offset:-2px}
   }
 }
-body[data-dxk-material] [data-menu-material]:has(> [class*="_material_"]) {
+body[data-dxk-material] [data-menu-material]:has(> :is([class*="_material_"],[class$="_material"])) {
   --dsw-menu-surface-fill:var(--dxk-popup-fill);--dsw-menu-backdrop-filter:var(--dxk-popup-filter);
   background:transparent;border-radius:16px;box-shadow:var(--dxk-depth);
-  & > [class*="_material_"] {
+  & > :is([class*="_material_"],[class$="_material"]) {
     background:var(--dxk-speckle),var(--dxk-glint),var(--dxk-popup-fill);
     box-shadow:inset 0 0 0 1px var(--dxk-rule),var(--dxk-rim);
     backdrop-filter:var(--dxk-popup-filter);
@@ -3024,6 +3048,60 @@ body[data-dxk-material] [data-menu-material]:has(> [class*="_material_"]) {
 }
 body[data-dxk-material] [data-menu-material] :is([role^=menuitem],.wq12jW_option,.wq12jW_cell) {
   &:focus-visible { outline:2px solid var(--dxk-mark);outline-offset:-2px }
+}
+/* Keep the host's split buttons, scroll viewport, drag grips and motion phases intact. */
+body[data-dxk-material] .dxkPanel_panel[data-session-panel] {
+  background:var(--dxk-speckle),var(--dxk-card-sheen),var(--dxk-raised);
+  box-shadow:var(--dxk-card-edge),var(--dxk-depth);
+}
+body[data-dxk-material] .dxkPanel_panel[data-session-panel=overlay] {
+  background:var(--dxk-speckle),var(--dxk-glint),var(--dxk-popup-fill);
+  backdrop-filter:var(--dxk-popup-filter);
+}
+body[data-dxk-material] :is(.dxkPanel_badge,.dxkDetails_fact,.dxkActivity_foldButton) {
+  font-variant-numeric:tabular-nums;
+}
+body[data-dxk-material] .dxkSelect_viewport {overscroll-behavior:contain}
+body[data-dxk-material] :is(.dxkSelect_row,.dxkPanel_panel [data-session-panel-row]) {border-radius:10px}
+body[data-dxk-material] :is(.dxkSelect_rowActive,.dxkToggle_trigger[aria-expanded=true],
+  .dxkPreset_seat[aria-expanded=true],.dxkActivity_rowLine[aria-expanded=true]) {
+  background:var(--dxk-card-sheen),var(--dxk-active-slab);box-shadow:var(--dxk-rim);
+}
+body[data-dxk-material] .dxkPreset_seat:not(:disabled):not([aria-expanded=true]):not(:hover) {
+  background:var(--dxk-shine),var(--dxk-control-fill);box-shadow:var(--dxk-rim);
+}
+body[data-dxk-material] .dxkBtn_button:is(.dxkBtn_outline,.dxkBtn_toolbar):not(:disabled,:active,[aria-pressed=true]) {
+  background:var(--dxk-shine),var(--dxk-control-fill);border-color:var(--dxk-hair);box-shadow:var(--dxk-key-edge);
+}
+body[data-dxk-material] .dxkBtn_button.dxkBtn_primary:not(:disabled) {
+  box-shadow:inset 0 1px 1px #fff5,inset 0 -1px 1px #0001,0 3px 7px -3px #0003;
+}
+body[data-dxk-material] :is(.dxkBtn_button,.dxkSelect_row,.dxkPreset_seat,.dxkToggle_trigger):focus-visible {
+  outline:2px solid var(--dxk-mark);outline-offset:-2px;
+}
+body[data-dxk-material] .dxkSwitch_switch .dxkSwitch_thumb {
+  box-shadow:inset 0 1px 1px #fff9,0 1px 3px #0004;
+}
+@media (hover:hover) {
+  body[data-dxk-material] :is(.dxkActivity_rowInteractive,.dxkPreset_seat,.dxkBtn_button:is(.dxkBtn_outline,.dxkBtn_toolbar)):not(:disabled,:active,[aria-pressed=true],[aria-expanded=true]):hover {
+    background:var(--dxk-card-sheen),var(--dxk-hover);
+  }
+}
+@media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+  body[data-dxk-material]:not([data-dxk-eco]) .dxkSwitch_switch .dxkSwitch_thumb {
+    transition:transform .25s var(--dxk-spring),scale .2s var(--dxk-spring),background-color .16s ease;
+  }
+  body[data-dxk-material]:not([data-dxk-eco]) .dxkSwitch_switch:enabled:active .dxkSwitch_thumb {scale:1.1 .96}
+}
+/* Only style the code surface, not the copy button or its sticky position. */
+body[data-dxk-material] .dxkCode_block {
+  --dsl-code-block-border-radius:16px;--dsl-code-block-background:transparent;
+  --dsl-code-block-banner-background-color:transparent;
+  background:var(--dxk-speckle),var(--dxk-gleam),var(--dxk-output);
+  box-shadow:var(--dxk-shelf);border-radius:16px;
+}
+body[data-dxk-material] .dxkCode_bannerWrap {
+  background:var(--dxk-cap),var(--dxk-soft);box-shadow:inset 0 -1px var(--dxk-hair);
 }
 body[data-dxk-material] .wq12jW_menu {
   max-width:min(420px,calc(100vw - 20px));overscroll-behavior:contain;
@@ -3224,7 +3302,7 @@ body[data-dxk-eco]:is([data-dxk-material="glass"],[data-dxk-material="frosted"])
   --dxk-raised:light-dark(#f7fafc,#1d242a);--dxk-face:light-dark(#f7fafcf5,#1d242af7);
   --dxk-speckle:linear-gradient(transparent,transparent);
 }
-body:is([data-dxk-eco],[data-dxk-material=celadon],[data-dxk-material=paper]) :is([class*="_tableScroll_"],[data-plugin-group] [class$="_cardLink"]) {
+body:is([data-dxk-eco],[data-dxk-material=celadon],[data-dxk-material=paper]) :is(:is([class*="_tableScroll_"],.dxkMd_tableScroll),[data-plugin-group] [class$="_cardLink"]) {
   backdrop-filter:none!important
 }
 body[data-dxk-eco][data-dxk-material] :is([data-menu-material],[data-shortcut-modal="settings"],.dxk-appearance,.dxk-rewind-popup,
@@ -3233,7 +3311,7 @@ body[data-dxk-eco][data-dxk-material] .dxk-nav::before,
 body[data-dxk-eco][data-dxk-material] .dxk-ap-mode input {
   animation:none!important;transition:none!important;scale:none!important;
 }
-body[data-dxk-material] [data-conversation-scroll] :is([class*="_tableScroll_"],[data-disclosure-header],[data-step-process-body]) {
+body[data-dxk-material] [data-conversation-scroll] :is(:is([class*="_tableScroll_"],.dxkMd_tableScroll),[data-disclosure-header],[data-step-process-body]) {
   backdrop-filter:none;
 }
 @media (prefers-reduced-transparency:reduce),(forced-colors:active) {
@@ -3245,7 +3323,7 @@ body[data-dxk-material] [data-conversation-scroll] :is([class*="_tableScroll_"],
     --dxk-field:var(--dxk-base);--dxk-face:var(--dxk-base);--dxk-raised:var(--dxk-base);
     --dxk-popup-fill:var(--dxk-base);
   }
-  body:not([data-dxk-translucent])[data-dxk-material] :is([class*="_tableScroll_"],[data-plugin-group] [class$="_cardLink"]) {backdrop-filter:none!important}
+  body:not([data-dxk-translucent])[data-dxk-material] :is(:is([class*="_tableScroll_"],.dxkMd_tableScroll),[data-plugin-group] [class$="_cardLink"]) {backdrop-filter:none!important}
 }
 @media (forced-colors:active) {
   body[data-dxk-material] :is(.dxk-dialog-mask > div,.dxk-rewind-popup,.dxk-input-feedback,.dxk-input-recovery) {
@@ -5723,9 +5801,10 @@ function drawConsole(api, root, selection) {
     let rows = [];
     let disposed = false;
     let listRequest = 0, listController, searchFrame = 0, stale = false, cleaning = false;
+    const workspaceLabel = row => (row.workspaceTitle ?? row.workspace) || T("未分组");
     const indexText = new WeakMap();
     const searchable = row => {
-      if (!indexText.has(row)) indexText.set(row, (row.sessionId + "\n" + String(row.workspace || "")).toLowerCase());
+      if (!indexText.has(row)) indexText.set(row, [row.sessionId, workspaceLabel(row), row.workspace].join("\n").toLowerCase());
       return indexText.get(row);
     };
     const pageSize = 25;
@@ -5782,7 +5861,7 @@ function drawConsole(api, root, selection) {
     });
     const confirmDelete = (row,trigger) => ask("删除这条对话？",trigger,[
         el("dl", {}, [
-          el("dt", { text: "工作区" }), el("dd", { text: row.workspace || "未分组" }),
+          el("dt", { text: "工作区" }), el("dd", { text: workspaceLabel(row) }),
           el("dt", { text: "会话 ID" }), el("dd", { text: row.sessionId }),
           el("dt", { text: "更新时间" }), el("dd", {}, [updatedAt(row)]),
           el("dt", { text: "大小" }), el("dd", { text: row.sizeText || "—" }),
@@ -5791,7 +5870,7 @@ function drawConsole(api, root, selection) {
     ],"移入回收站");
 
     const deleteRow = async (row, trigger) => {
-      if (disposed || stale || closeConfirmation.cancel || deleting.has(row.sessionId)) return;
+      if (disposed || stale || row.subagent || closeConfirmation.cancel || deleting.has(row.sessionId)) return;
       const version = listRequest;
       if (!await confirmDelete(row,trigger) || disposed) return;
       showFeedback("");
@@ -5801,7 +5880,7 @@ function drawConsole(api, root, selection) {
       trigger.disabled = true;trigger.setAttribute("aria-busy","true");
       try {
         await withBusy(async () => {
-          const preview = await callConversations("delete",{sessionId:row.sessionId,dryRun:true,expectedWorkspace:row.workspace});
+          const preview = await callConversations("delete",{sessionId:row.sessionId,dryRun:true,expectedWorkspace:row.workspace,expectedWorkspaceId:row.workspaceId});
           if (disposed) return;
           if (!current()) {showFeedback(T("会话列表已变化，请重新选择。"));return;}
           const target = preview.willMove;
@@ -5818,7 +5897,8 @@ function drawConsole(api, root, selection) {
           }
           const result = await callConversations("delete", {
             sessionId: row.sessionId,
-            confirmSessionId: row.sessionId, expectedWorkspace: row.workspace, previewKey: preview.previewKey,
+            confirmSessionId: row.sessionId, expectedWorkspace: row.workspace, expectedWorkspaceId: row.workspaceId,
+            previewKey: preview.previewKey,
             dryRun: false,
           });
           // 让宿主侧栏同步消失/刷新。这个函数只在单文件客户端 client.js 里有（独立文件里没有，跳过）。
@@ -5920,17 +6000,20 @@ function drawConsole(api, root, selection) {
         ["会话 / 工作区","更新时间","大小","操作"],
         pageRows,
         (row) => {
-          const deleteButton = el("button", { type: "button", text: "删除", style: C.btnDanger,
-            disabled: stale || deleting.has(row.sessionId), "aria-label": T("删除会话 ") + row.sessionId });
-          deleteButton.addEventListener("click", () => { void deleteRow(row, deleteButton); });
+          const action = row.subagent
+            ? el("span", { className: "dxk-session-workspace", text: T("子对话"),
+                title: T("子智能体记录不能单独删除，请在主对话中操作。") })
+            : el("button", { type: "button", text: "删除", style: C.btnDanger,
+                disabled: stale || deleting.has(row.sessionId), "aria-label": T("删除会话 ") + row.sessionId });
+          if (!row.subagent) action.addEventListener("click", () => { void deleteRow(row, action); });
           return [
             el("td", {}, [
               el("span", { className: "dxk-session-id", text: row.sessionId, title: row.sessionId }),
-              el("span", { className: "dxk-session-workspace", title: row.workspace || "未分组", text: row.workspace || "未分组" }),
+              el("span", { className: "dxk-session-workspace", title: workspaceLabel(row), text: workspaceLabel(row) }),
             ]),
             el("td", {}, updatedAt(row)),
             el("td", { text: row.sizeText || "—" }),
-            el("td", {}, [deleteButton]),
+            el("td", {}, [action]),
           ];
         },
       );
@@ -5982,7 +6065,9 @@ function drawConsole(api, root, selection) {
       const before = new Map(rows.map(item => [item.sessionId,item]));
       rows = result.sessions.filter(row => typeof row?.sessionId === "string" && row.sessionId).map(row => {
         const old = before.get(row.sessionId);
-        return old && old.workspace === row.workspace && old.mtime === row.mtime && old.size === row.size &&
+        return old && old.workspace === row.workspace && old.workspaceId === row.workspaceId &&
+          old.workspaceTitle === row.workspaceTitle && old.subagent === row.subagent &&
+          old.mtime === row.mtime && old.size === row.size &&
           old.sizeText === row.sizeText && old.timeText === row.timeText ? old : row;
       });
       drawSummary();
