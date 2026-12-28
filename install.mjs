@@ -18,6 +18,7 @@ import { baselineBelongsToProfile, beginHomeInstall, recordHomeWrites, restoreOw
 import { atomicFiles } from "./lib/atomic-files.js";
 import { isManagedProfileSpec, restoreProfileRegistration } from "./lib/profile-registration-rollback.js";
 import { removeTreeNoFollowSync } from "./lib/remove-tree.js";
+import { stripMissingPresetRows } from "./lib/preset-host-packages.js";
 
 // 干净检出自愈：仓库自带 vendor/yaml——缺依赖时先自举再重载，GitHub 新用户一行命令直接装
 const { commitProfileChanges, removeProfileInsertText } = await import("./lib/profile-removal.js").catch((error) => {
@@ -753,53 +754,15 @@ function installPreset() {
 }
 
 
-/** 0.4.0 起宿主移除了 workflow / ralph 工具包——preset 里留着的行会让整份 preset 挂不上。
- *  按宿主实际提供的包裁掉部署副本里的对应行（只在缺包时做，0.2.x / 0.3.x 原样不动）。 */
-function dropMissingPkgRows(text, pkgs) {
-  const lines = String(text).split(/\r?\n/);
-  for (const pkg of pkgs) {
-    const at = lines.findIndex((l) => l.includes("@deepseek-ai/" + pkg));
-    if (at < 0) continue;
-    let start = at;
-    while (start > 0 && !/^\s*-\s+id:/.test(lines[start])) start -= 1;
-    if (!/^\s*-\s+id:/.test(lines[start])) continue;
-    const indent = (lines[start].match(/^(\s*)/) || ["", ""])[1].length;
-    let end = start + 1;
-    while (end < lines.length) {
-      const l = lines[end];
-      if (l.trim() !== "") {
-        const ind = (l.match(/^(\s*)/) || ["", ""])[1].length;
-        if (ind <= indent) break;
-      }
-      end += 1;
-    }
-    lines.splice(start, end - start);
-  }
-  if (pkgs.includes("dsh-workflow-ptc")) {
-    for (let i = lines.length - 1; i >= 0; i -= 1) {
-      if (!/^\s*workflowEngine:\s*true\s*$/.test(lines[i])) continue;
-      let keep = i;
-      if (i > 0 && /^\s*isolate:\s*$/.test(lines[i - 1])) keep = i - 1;
-      lines.splice(keep, i - keep + 1);
-    }
-  }
-  return lines.join("\n");
-}
-
+/** 宿主升级会移除旧工具包（workflow / ralph 系）；预设里留着的行会让整份预设挂不上。
+ *  按宿主实际提供的包裁掉部署副本里的对应行（只在缺包时做）。裁剪逻辑在共享模块里，
+ *  重应用期（宿主换版本后重新对齐）走同一份。 */
 function stripHostMissingPresetRows() {
-  const ai = String(process.env.DSH_BASE || "").trim();
-  if (!ai) return;
-  const missing = ["dsh-workflow-ptc", "dsh-tool-workflow", "dsh-tool-ralph"].filter((p) => !fs.existsSync(path.join(ai, p)));
-  if (!missing.length) return;
-  for (const file of [path.join(DEPLOY_ROOT, "cordis.patch.yml"), path.join(DEPLOY_ROOT, "modes", "dxkjailbreak", "agent.cordis.yml")]) {
-    if (!fs.existsSync(file)) continue;
-    const before = fs.readFileSync(file, "utf8");
-    const after = dropMissingPkgRows(before, missing);
-    if (after !== before) {
-      fs.writeFileSync(file, after, "utf8");
-      log("已按当前宿主裁掉 preset 里不再提供的工具行：" + missing.join(" / "));
-    }
-  }
+  stripMissingPresetRows({
+    aiBase: String(process.env.DSH_BASE || "").trim(),
+    deployRoot: DEPLOY_ROOT,
+    log,
+  });
 }
 
 function updateProfilePackage(add) {
